@@ -189,6 +189,7 @@ class HomeShortcutsCheck {
     extract("    private static VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs.TabRenderer\n            .ContentEntry.ContentData.ContentActualData homeShortcuts()"),
     extract("    private static byte[] homeShortcutButton("),
     extract_endpoint("    private static YoutubeiResponses.HomeExtras homeTopicExtras("),
+    extract_endpoint("    private static String homeChipCacheSuffix("),
 )) + """
     static byte[] routedTopic(String id, Request request) throws Exception {
         int version = 14;
@@ -320,7 +321,7 @@ class HomeShortcutsCheck {
         InnertubeEndpoint.availableTopics = Arrays.asList(
                 new InnertubeEndpoint.HomeTopic("Woodworking", "home-filter-token"),
                 new InnertubeEndpoint.HomeTopic("Space", ""));
-        HomeExtras dynamic = homeTopicExtras("Woodworking", new Config());
+        YoutubeiResponses.HomeExtras dynamic = homeTopicExtras("Woodworking", new Config());
         check(dynamic.topics.equals(Arrays.asList("Woodworking", "Space"))
                 && dynamic.topicParams.get("Woodworking").equals("home-filter-token"),
                 "chips and browse filters come from YouTube");
@@ -333,10 +334,12 @@ class HomeShortcutsCheck {
         check(InnertubeEndpoint.browsedParams.equals("home-filter-token"),
                 "fetched chip uses YouTube browse filter");
         InnertubeEndpoint.availableTopics = new ArrayList<InnertubeEndpoint.HomeTopic>();
-        HomeExtras unavailable = homeTopicExtras("", new Config());
+        YoutubeiResponses.HomeExtras unavailable = homeTopicExtras("", new Config());
         check(unavailable.topics.isEmpty()
                 && field(field(homeTopics(unavailable).getChipCloud(), 1), 91394224) != null,
                 "unavailable chips do not fall back to fake topics");
+        check(!homeChipCacheSuffix(unavailable).equals(homeChipCacheSuffix(dynamic)),
+                "newly loaded chips invalidate cached empty Home");
         InnertubeEndpoint.availableTopics = Arrays.asList(
                 new InnertubeEndpoint.HomeTopic("Baking", ""), new InnertubeEndpoint.HomeTopic("DIY Projects", ""),
                 new InnertubeEndpoint.HomeTopic("Recently Uploaded", ""), new InnertubeEndpoint.HomeTopic("Music", ""),
@@ -489,7 +492,7 @@ class HomeTopicsParserCheck {
 }
 """
 
-assert endpoint.count('YoutubeiResponses.isClient143853() ? "_controls6postdetail_" + homeTopics.showHomeShortcuts : ""') == 2
+assert endpoint.count("+ homeChipCacheSuffix(homeTopics)") == 2
 with tempfile.TemporaryDirectory() as directory:
     directory = Path(directory)
     test = directory / "HomeShortcutsCheck.java"
