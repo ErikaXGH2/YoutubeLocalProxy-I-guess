@@ -498,7 +498,8 @@ public class ChannelEndpoint implements Endpoint {
     static ChannelInfo fetchChannelInfo(String channelId, Config config) throws Exception {
         synchronized (CHANNEL_INFO) {
             Object[] cached = CHANNEL_INFO.get(channelId);
-            if (cached != null && System.currentTimeMillis() - (Long) cached[1] < 60L * 60 * 1000) {
+            if (!YoutubeiEndpoint.forceFreshBrowse() && cached != null
+                    && System.currentTimeMillis() - (Long) cached[1] < 60L * 60 * 1000) {
                 return (ChannelInfo) cached[0];
             }
         }
@@ -519,13 +520,15 @@ public class ChannelEndpoint implements Endpoint {
     static ChannelInfo fetchProfileInfo(String channelId, Config config) throws Exception {
         synchronized (CHANNEL_INFO) {
             Object[] cached = CHANNEL_INFO.get(channelId);
-            if (cached != null && System.currentTimeMillis() - (Long) cached[1] < 60L * 60 * 1000) {
+            if (!YoutubeiEndpoint.forceFreshBrowse() && cached != null
+                    && System.currentTimeMillis() - (Long) cached[1] < 60L * 60 * 1000) {
                 return (ChannelInfo) cached[0];
             }
         }
         synchronized (PROFILE_INFO) {
             Object[] cached = PROFILE_INFO.get(channelId);
-            if (cached != null && System.currentTimeMillis() - (Long) cached[1] < 60L * 60 * 1000) {
+            if (!YoutubeiEndpoint.forceFreshBrowse() && cached != null
+                    && System.currentTimeMillis() - (Long) cached[1] < 60L * 60 * 1000) {
                 return (ChannelInfo) cached[0];
             }
         }
@@ -1039,7 +1042,7 @@ public class ChannelEndpoint implements Endpoint {
         synchronized (COMMUNITY) {
             Long age = COMMUNITY_AGE.get(cacheKey);
             loaded = COMMUNITY.get(cacheKey);
-            if (loaded == null || age == null
+            if (YoutubeiEndpoint.forceFreshBrowse() || loaded == null || age == null
                     || System.currentTimeMillis() - age.longValue() > POSTS_MAX_AGE_MS) {
                 loaded = new Posts();
                 COMMUNITY.put(cacheKey, loaded);

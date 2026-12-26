@@ -123,9 +123,11 @@ public class InnertubeEndpoint implements Endpoint {
     /** Regular videos between two chart music videos in the general popular feed. */
     private static final int MUSIC_VIDEO_EVERY = 4;
     private static final long HOME_TOPICS_MAX_AGE_MS = 10 * 60 * 1000L;
+    private static final long HOME_TOPICS_RETRY_MS = 60 * 1000L;
     private static final Object HOME_TOPICS_LOCK = new Object();
     private static String homeTopicsLocale = "";
     private static long homeTopicsLoadedAt;
+    private static boolean cachedHomeTopicsStale;
     private static List<HomeTopic> cachedHomeTopics = new ArrayList<HomeTopic>();
 
     static final class HomeTopic {
@@ -138,12 +140,18 @@ public class InnertubeEndpoint implements Endpoint {
         }
     }
 
-    /** The Home filter chips from YouTube, cached by language and region. */
+    /** Home filter chips from YouTube, with a locale-specific fallback when the request fails. */
     static List<HomeTopic> homeTopics(Config config) {
+        return homeTopics(config, false);
+    }
+
+    static List<HomeTopic> homeTopics(Config config, boolean forceRefresh) {
         String locale = hl(config) + "_" + config.getString("gl", "PL");
         long now = System.currentTimeMillis();
         synchronized (HOME_TOPICS_LOCK) {
-            if (locale.equals(homeTopicsLocale) && now - homeTopicsLoadedAt < HOME_TOPICS_MAX_AGE_MS) {
+            long maxAge = cachedHomeTopicsStale ? HOME_TOPICS_RETRY_MS : HOME_TOPICS_MAX_AGE_MS;
+            if (!forceRefresh && locale.equals(homeTopicsLocale)
+                    && now - homeTopicsLoadedAt < maxAge) {
                 return new ArrayList<HomeTopic>(cachedHomeTopics);
             }
         }
@@ -155,6 +163,7 @@ public class InnertubeEndpoint implements Endpoint {
             synchronized (HOME_TOPICS_LOCK) {
                 homeTopicsLocale = locale;
                 homeTopicsLoadedAt = System.currentTimeMillis();
+                cachedHomeTopicsStale = false;
                 cachedHomeTopics = topics;
             }
             return new ArrayList<HomeTopic>(topics);
@@ -164,13 +173,22 @@ public class InnertubeEndpoint implements Endpoint {
             android.util.Log.w("InnertubeEndpoint", "Home chips unavailable: " + error);
         }
         synchronized (HOME_TOPICS_LOCK) {
-            if (!locale.equals(homeTopicsLocale)) {
+            if (!locale.equals(homeTopicsLocale) || cachedHomeTopics.isEmpty()) {
                 homeTopicsLocale = locale;
-                cachedHomeTopics = new ArrayList<HomeTopic>();
+                cachedHomeTopics = defaultHomeTopics();
             }
+            cachedHomeTopicsStale = true;
             homeTopicsLoadedAt = System.currentTimeMillis();
             return new ArrayList<HomeTopic>(cachedHomeTopics);
         }
+    }
+
+    private static List<HomeTopic> defaultHomeTopics() {
+        List<HomeTopic> topics = new ArrayList<HomeTopic>();
+        for (String title : new String[]{"Music", "Gaming", "News", "Sports", "Live", "Comedy", "Entertainment"}) {
+            topics.add(new HomeTopic(title, ""));
+        }
+        return topics;
     }
 
     private static List<HomeTopic> parseHomeTopics(JSONObject response) {
@@ -180,9 +198,7 @@ public class InnertubeEndpoint implements Endpoint {
         List<HomeTopic> topics = new ArrayList<HomeTopic>();
         java.util.HashSet<String> seen = new java.util.HashSet<String>();
         for (JSONObject chip : chips) {
-            JSONObject text = chip.optJSONObject("text");
-            String title = runs(text).trim();
-            if (title.isEmpty() && text != null) title = text.optString("content", "").trim();
+            String title = homeChipTitle(chip);
             if (title.isEmpty() || "All".equalsIgnoreCase(title) || !seen.add(title)) continue;
             JSONObject navigation = chip.optJSONObject("navigationEndpoint");
             JSONObject browse = navigation == null ? null : navigation.optJSONObject("browseEndpoint");
@@ -191,6 +207,20 @@ public class InnertubeEndpoint implements Endpoint {
             topics.add(new HomeTopic(title, params));
         }
         return topics;
+    }
+
+    private static String homeChipTitle(JSONObject chip) {
+        Object value = chip.opt("text");
+        if (value instanceof String) return ((String) value).trim();
+        JSONObject text = chip.optJSONObject("text");
+        String title = runs(text).trim();
+        if (title.isEmpty() && text != null) title = text.optString("content", "").trim();
+        if (title.isEmpty()) {
+            JSONObject label = chip.optJSONObject("title");
+            title = runs(label).trim();
+            if (title.isEmpty() && label != null) title = label.optString("content", "").trim();
+        }
+        return title;
     }
 
     /** The videos selected by a native Home chip's upstream browse parameters. */
@@ -578,10 +608,16 @@ public class InnertubeEndpoint implements Endpoint {
      */
     static SearchPage searchPage(String query, int startIndex, int limit, Config config,
                                  Context context) throws Exception {
+        return searchPage(query, startIndex, limit, config, context, false);
+    }
+
+    static SearchPage searchPage(String query, int startIndex, int limit, Config config,
+                                 Context context, boolean forceRefresh) throws Exception {
         int endIndex = startIndex + limit - 1;
         LoadedSearch loaded;
+        forceRefresh = forceRefresh || YoutubeiEndpoint.forceFreshBrowse();
         synchronized (SEARCHES) {
-            loaded = SEARCHES.get(query);
+            loaded = forceRefresh ? null : SEARCHES.get(query);
             if (loaded == null || (loaded.loadedAt != 0
                     && System.currentTimeMillis() - loaded.loadedAt > SEARCH_MAX_AGE_MS)) {
                 loaded = new LoadedSearch();
@@ -1145,9 +1181,14 @@ public class InnertubeEndpoint implements Endpoint {
     }
 
     private static LoadedRelated relatedEntry(String videoId) {
+        return relatedEntry(videoId, false);
+    }
+
+    private static LoadedRelated relatedEntry(String videoId, boolean forceRefresh) {
         synchronized (RELATED) {
             LoadedRelated loaded = RELATED.get(videoId);
-            if (loaded == null || System.currentTimeMillis() - loaded.loadedAt > RELATED_MAX_AGE_MS) {
+            if (forceRefresh || loaded == null
+                    || System.currentTimeMillis() - loaded.loadedAt > RELATED_MAX_AGE_MS) {
                 loaded = new LoadedRelated();
                 RELATED.put(videoId, loaded);
             }
@@ -1177,7 +1218,8 @@ public class InnertubeEndpoint implements Endpoint {
      */
     static RelatedPage relatedPage(String videoId, int offset, int limit, Config config)
             throws Exception {
-        LoadedRelated loaded = relatedEntry(videoId);
+        LoadedRelated loaded = relatedEntry(videoId,
+                offset == 0 && YoutubeiEndpoint.forceFreshBrowse());
         RelatedPage page = new RelatedPage();
         synchronized (loaded) {
             if (loaded.loadedAt == 0) {
@@ -2091,14 +2133,20 @@ public class InnertubeEndpoint implements Endpoint {
      * newest uploads of its channels); empty when not signed in or when YouTube gave nothing.
      */
     static List<Video> accountFeed(String browseId, int limit, Config config) {
+        return accountFeed(browseId, limit, config, false);
+    }
+
+    static List<Video> accountFeed(String browseId, int limit, Config config, boolean forceRefresh) {
         if (!YouTubeAuth.signedIn()) return new ArrayList<Video>();
         // Kept for two minutes: the next page of a feed, and the same feed asked by two screens
         // (the 4.x guide and its "On channels" list), need no second request.
-        synchronized (ACCOUNT_FEEDS) {
-            Object[] kept = ACCOUNT_FEEDS.get(browseId);
-            if (kept != null && System.currentTimeMillis() - (Long) kept[1] < ACCOUNT_FEED_TTL
-                    && ((Integer) kept[2] >= limit || ((List<?>) kept[0]).size() < (Integer) kept[2])) {
-                return copies((List<Video>) kept[0], limit);
+        if (!forceRefresh && !YoutubeiEndpoint.forceFreshBrowse()) {
+            synchronized (ACCOUNT_FEEDS) {
+                Object[] kept = ACCOUNT_FEEDS.get(browseId);
+                if (kept != null && System.currentTimeMillis() - (Long) kept[1] < ACCOUNT_FEED_TTL
+                        && ((Integer) kept[2] >= limit || ((List<?>) kept[0]).size() < (Integer) kept[2])) {
+                    return copies((List<Video>) kept[0], limit);
+                }
             }
         }
         try {

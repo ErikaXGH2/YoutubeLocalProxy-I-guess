@@ -37,6 +37,7 @@ public class YoutubeiEndpoint implements Endpoint {
     private static final int PAGE_SIZE = 20;
     /** Uploads on the first page of a channel; the rest is loaded while scrolling. */
     private static final int CHANNEL_UPLOADS = 30;
+    private static final ThreadLocal<Boolean> FRESH_BROWSE = new ThreadLocal<Boolean>();
 
     private final String mode;
 
@@ -131,7 +132,12 @@ public class YoutubeiEndpoint implements Endpoint {
 
         if ("search".equals(mode)) {
             guideVersion(body, session);
-            return search(body, config, context);
+            FRESH_BROWSE.set(Boolean.TRUE);
+            try {
+                return search(body, config, context);
+            } finally {
+                FRESH_BROWSE.remove();
+            }
         }
         BareAndroidRequestProto.Root request;
         try {
@@ -141,7 +147,17 @@ public class YoutubeiEndpoint implements Endpoint {
             android.util.Log.w(TAG, "Unreadable " + mode + " request (" + body.length + " bytes): " + e);
             return protobuf(new byte[0]);
         }
-        if ("browse".equals(mode)) return browse(request, session, config, context);
+        if ("browse".equals(mode)) {
+            boolean initialPage = request.getContinuation().isEmpty()
+                    && request.getNextContinuation().isEmpty();
+            if (!initialPage) return browse(request, session, config, context);
+            FRESH_BROWSE.set(Boolean.TRUE);
+            try {
+                return browse(request, session, config, context);
+            } finally {
+                FRESH_BROWSE.remove();
+            }
+        }
         if ("next".equals(mode)) return next(request, body, session, config, context);
         if ("player".equals(mode)) return player(request, session, config);
         if ("resolve_url".equals(mode)) return resolveUrl(request.getBrowseId(), config);
@@ -895,24 +911,16 @@ public class YoutubeiEndpoint implements Endpoint {
             String topic = request.getParams().substring(YoutubeiResponses.HOME_TOPIC_PARAMS.length());
             YoutubeiResponses.HomeExtras extras = homeTopicExtras(topic, config);
             if (!extras.topics.contains(topic)) throw new IllegalArgumentException("Invalid Home topic");
-            String key = "home_topic_" + gl + "_" + topic + "_" + extras.topics.hashCode()
-                    + "_" + extras.topicParams.hashCode()
-                    + "_" + YouTubeAuth.accountName().hashCode() + "_v5postdetail_"
-                    + extras.showHomeShortcuts + feedCardCacheSuffix();
-            byte[] cached = cached(context, key, PROFILE_MAX_AGE_MS);
-            if (cached != null) return protobuf(YoutubeiResponses.homeWithInboxBadge(
-                    cached, version, YouTubeAuth.signedIn()));
             String chipParams = extras.topicParams.get(topic);
             List<InnertubeEndpoint.Video> videos = chipParams != null && !chipParams.isEmpty()
                     ? InnertubeEndpoint.homeTopicFeed(chipParams, 30, config)
                     : "Recently Uploaded".equals(topic)
                     ? InnertubeEndpoint.recentlyUploaded(30, config)
-                    : InnertubeEndpoint.searchPage(topic, 1, 30, config, context).videos;
+                    : InnertubeEndpoint.searchPage(topic, 1, 30, config, context, true).videos;
             HomePosts posts = homePosts(videos, config);
             extras.posts = posts.items;
             byte[] answer = YoutubeiResponses.home(version, videos, videos, now,
                     feedAvatars(videos, config), YouTubeAuth.signedIn(), extras);
-            if (!videos.isEmpty() && posts.complete) store(context, key, answer);
             return protobuf(YoutubeiResponses.homeWithInboxBadge(answer, version, YouTubeAuth.signedIn()));
         }
         YoutubeiResponses.HomeExtras homeTopics = YoutubeiResponses.isClient143853()
@@ -920,13 +928,6 @@ public class YoutubeiEndpoint implements Endpoint {
                 ? homeTopicExtras("", config) : new YoutubeiResponses.HomeExtras();
         if (id.startsWith("FEwhat_to_watch") && YouTubeAuth.signedIn()) {
             // Signed in: the account's own recommendations, as youtube.com shows them.
-            String key = "home_account_" + Integer.toHexString(YouTubeAuth.accountName().hashCode()) + "_t7more" + (version >= YoutubeiResponses.PIVOT_BAR_VERSION ? "v12" : version >= 11 ? "v11" : "v10") + feedCardCacheSuffix()
-                    + (YoutubeiResponses.isClient143853()
-                    ? "_controls6postdetail_" + homeTopics.showHomeShortcuts
-                            + homeChipCacheSuffix(homeTopics)
-                    : "");
-            byte[] cached = cached(context, key, POPULAR_MAX_AGE_MS);
-            if (cached != null) return protobuf(YoutubeiResponses.homeWithInboxBadge(cached, version, true));
             final Config cfg = config;
             final String region = gl;
             // 10.x shows tabs of its own: shelves (the subscribed channels with new videos get
@@ -962,7 +963,8 @@ public class YoutubeiEndpoint implements Endpoint {
                     }
                 });
             }
-            List<InnertubeEndpoint.Video> home = InnertubeEndpoint.accountFeed("FEwhat_to_watch", 30, config);
+            List<InnertubeEndpoint.Video> home = InnertubeEndpoint.accountFeed(
+                    "FEwhat_to_watch", 30, config, true);
             if (!home.isEmpty()) {
                 boolean v11 = version >= 11;
                 List<InnertubeEndpoint.Video> second = v11 ? home
@@ -1010,31 +1012,19 @@ public class YoutubeiEndpoint implements Endpoint {
                 extras.posts = posts.items;
                 byte[] answer = YoutubeiResponses.home(version, home, second, now,
                         feedAvatars(all, config), true, extras);
-                if (posts.complete) store(context, key, answer);
                 return protobuf(YoutubeiResponses.homeWithInboxBadge(answer, version, true));
             }
         }
         if (id.startsWith("FEwhat_to_watch")) {
             final boolean v11 = version >= 11;
-            String key = "home_" + gl + "_t7more"
-                    + (version >= YoutubeiResponses.PIVOT_BAR_VERSION ? "v12" : v11 ? "v11" : "v10")
-                    + feedCardCacheSuffix()
-                    + (YoutubeiResponses.isClient143853()
-                    ? "_controls6postdetail_" + homeTopics.showHomeShortcuts
-                            + homeChipCacheSuffix(homeTopics)
-                    : "");
             TasteProfile taste = TasteProfile.get(context);
             // Once this phone has searched for a few things, the home feed is built out of them
             // instead of the plain chart, the way the apps of today fill theirs from an account.
             boolean profiled = taste.ready();
-            if (profiled) key += "_" + taste.signature();
-            byte[] cached = cached(context, key, profiled ? PROFILE_MAX_AGE_MS : POPULAR_MAX_AGE_MS);
-            if (cached != null) return protobuf(YoutubeiResponses.homeWithInboxBadge(
-                    cached, version, YouTubeAuth.signedIn()));
             List<InnertubeEndpoint.Video> home = profiled
-                    ? profiledFeed(taste, gl, config, context) : popular(gl, "", 30, config);
+                    ? profiledFeed(taste, gl, config, context) : popular(gl, "", 30, config, true);
             // Version 11 apps show the same chart as Trending; older apps have a Music tab.
-            List<InnertubeEndpoint.Video> second = v11 ? home : popular(gl, "Music", 20, config);
+            List<InnertubeEndpoint.Video> second = v11 ? home : popular(gl, "Music", 20, config, true);
             YoutubeiResponses.HomeExtras signedOut = homeTopics;
             if (version >= YoutubeiResponses.PIVOT_BAR_VERSION && !YoutubeiResponses.isClient143853()
                     && !profiled && home.size() > 0) {
@@ -1044,7 +1034,6 @@ public class YoutubeiEndpoint implements Endpoint {
             signedOut.posts = posts.items;
             byte[] answer = YoutubeiResponses.home(version, home, second, now,
                     feedAvatars(home, config), false, signedOut);
-            if (!home.isEmpty() && posts.complete) store(context, key, answer);
             return protobuf(YoutubeiResponses.homeWithInboxBadge(
                     answer, version, YouTubeAuth.signedIn()));
         }
@@ -1330,13 +1319,20 @@ public class YoutubeiEndpoint implements Endpoint {
 
     private static List<InnertubeEndpoint.Video> popular(String gl, String category, int limit,
                                                          Config config) {
+        return popular(gl, category, limit, config, false);
+    }
+
+    private static List<InnertubeEndpoint.Video> popular(String gl, String category, int limit,
+                                                         Config config, boolean forceRefresh) {
         String key = gl + "|" + category + "|" + limit;
-        synchronized (POPULAR) {
-            Object[] cached = POPULAR.get(key);
-            if (cached != null && System.currentTimeMillis() - (Long) cached[1] < POPULAR_MAX_AGE_MS) {
-                @SuppressWarnings("unchecked")
-                List<InnertubeEndpoint.Video> videos = (List<InnertubeEndpoint.Video>) cached[0];
-                return videos;
+        if (!forceRefresh && !forceFreshBrowse()) {
+            synchronized (POPULAR) {
+                Object[] cached = POPULAR.get(key);
+                if (cached != null && System.currentTimeMillis() - (Long) cached[1] < POPULAR_MAX_AGE_MS) {
+                    @SuppressWarnings("unchecked")
+                    List<InnertubeEndpoint.Video> videos = (List<InnertubeEndpoint.Video>) cached[0];
+                    return videos;
+                }
             }
         }
         try {
@@ -1512,17 +1508,13 @@ public class YoutubeiEndpoint implements Endpoint {
 
     private static YoutubeiResponses.HomeExtras homeTopicExtras(String selected, Config config) {
         YoutubeiResponses.HomeExtras extras = new YoutubeiResponses.HomeExtras();
-        for (InnertubeEndpoint.HomeTopic topic : InnertubeEndpoint.homeTopics(config)) {
+        for (InnertubeEndpoint.HomeTopic topic : InnertubeEndpoint.homeTopics(config, true)) {
             extras.topics.add(topic.title);
             if (!topic.params.isEmpty()) extras.topicParams.put(topic.title, topic.params);
         }
         extras.selectedTopic = selected;
         extras.showHomeShortcuts = config.getBool("home_music_originals", true);
         return extras;
-    }
-
-    private static String homeChipCacheSuffix(YoutubeiResponses.HomeExtras extras) {
-        return "_homechips2_" + extras.topics.hashCode() + "_" + extras.topicParams.hashCode();
     }
 
     /** The Trending categories' bar, with the pictures the proxy draws (IconEndpoint). */
@@ -1695,7 +1687,7 @@ public class YoutubeiEndpoint implements Endpoint {
         for (String query : taste.searches(SEARCHES_USED)) {
             try {
                 InnertubeEndpoint.SearchPage page = InnertubeEndpoint.searchPage(query, 1,
-                        PER_SEARCH, config, context);
+                        PER_SEARCH, config, context, true);
                 sources.add(InnertubeEndpoint.completeFeedVideos(page.videos));
             } catch (Exception e) {
                 android.util.Log.i(TAG, "Nothing for " + query + " in the home feed: " + e);
@@ -3055,6 +3047,7 @@ public class YoutubeiEndpoint implements Endpoint {
     private static final String ANSWER_CACHE = "youtubei_v2";
 
     private static byte[] cached(Context context, String key, long maxAgeMs) {
+        if (forceFreshBrowse()) return null;
         synchronized (MEMORY) {
             Object[] entry = MEMORY.get(key);
             if (entry != null && System.currentTimeMillis() - (Long) entry[1] < maxAgeMs) {
@@ -3072,6 +3065,10 @@ public class YoutubeiEndpoint implements Endpoint {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    static boolean forceFreshBrowse() {
+        return Boolean.TRUE.equals(FRESH_BROWSE.get());
     }
 
     /**

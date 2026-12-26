@@ -38,12 +38,14 @@ class HomeShortcutsCheck {
     static final int PIVOT_BAR_VERSION = 12;
     static final String HOME_TOPIC_PARAMS = "vtphome:";
     static final String[] TRENDING_CATEGORIES = {"Music", "Gaming", "News", "Movies"};
+    static final ThreadLocal<Boolean> FRESH_BROWSE = new ThreadLocal<>();
     static boolean client2019;
     static boolean isClient143853() { return client2019; }
     static String tr(String s) { return s; }
     static class InnertubeEndpoint {
         static String searched = "";
         static String browsedParams = "";
+        static int searchCount = 0;
         static boolean fail = false;
         static boolean empty = false;
         static List<HomeTopic> availableTopics = new ArrayList<HomeTopic>(Arrays.asList(
@@ -56,8 +58,13 @@ class HomeShortcutsCheck {
             HomeTopic(String title, String params) { this.title = title; this.params = params; }
         }
         static List<HomeTopic> homeTopics(Config config) {
-            return new ArrayList<HomeTopic>(availableTopics);
+            return homeTopics(config, false);
         }
+        static List<HomeTopic> homeTopics(Config config, boolean forceRefresh) {
+            return availableTopics.isEmpty() ? defaultHomeTopics()
+                    : new ArrayList<HomeTopic>(availableTopics);
+        }
+""" + extract_innertube("    private static List<HomeTopic> defaultHomeTopics()") + """
         static class SearchPage { List<Video> videos = new ArrayList<>(); }
         static List<Video> homeTopicFeed(String params, int count, Config config) {
             if (fail) throw new RuntimeException("browse unavailable");
@@ -69,9 +76,11 @@ class HomeShortcutsCheck {
             searched = "recent";
             return Arrays.asList(new Video("recent"));
         }
-        static SearchPage searchPage(String query, int start, int count, Config config, Context context)
+        static SearchPage searchPage(String query, int start, int count, Config config, Context context,
+                                     boolean forceRefresh)
                 throws Exception {
             if (fail) throw new Exception("search unavailable");
+            searchCount++;
             searched = query;
             SearchPage page = new SearchPage();
             if (!empty) page.videos.add(new Video("filtered"));
@@ -189,7 +198,7 @@ class HomeShortcutsCheck {
     extract("    private static VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs.TabRenderer\n            .ContentEntry.ContentData.ContentActualData homeShortcuts()"),
     extract("    private static byte[] homeShortcutButton("),
     extract_endpoint("    private static YoutubeiResponses.HomeExtras homeTopicExtras("),
-    extract_endpoint("    private static String homeChipCacheSuffix("),
+    extract_endpoint("    static boolean forceFreshBrowse()"),
 )) + """
     static byte[] routedTopic(String id, Request request) throws Exception {
         int version = 14;
@@ -237,6 +246,11 @@ class HomeShortcutsCheck {
         check(nav.hasUrl() && nav.getUrl().getUrl().equals("https://music.youtube.com/"), "browser fallback");
     }
     public static void main(String[] args) throws Exception {
+        check(!forceFreshBrowse(), "fresh browse state defaults off");
+        FRESH_BROWSE.set(Boolean.TRUE);
+        check(forceFreshBrowse(), "fresh browse state is request-local");
+        FRESH_BROWSE.remove();
+        check(!forceFreshBrowse(), "fresh browse state clears after the request");
         List<InnertubeEndpoint.Video> videos = Arrays.asList(
                 new InnertubeEndpoint.Video("one"), new InnertubeEndpoint.Video("two"));
         for (boolean signedIn : new boolean[]{true, false}) {
@@ -335,11 +349,11 @@ class HomeShortcutsCheck {
                 "fetched chip uses YouTube browse filter");
         InnertubeEndpoint.availableTopics = new ArrayList<InnertubeEndpoint.HomeTopic>();
         YoutubeiResponses.HomeExtras unavailable = homeTopicExtras("", new Config());
-        check(unavailable.topics.isEmpty()
-                && field(field(homeTopics(unavailable).getChipCloud(), 1), 91394224) != null,
-                "unavailable chips do not fall back to fake topics");
-        check(!homeChipCacheSuffix(unavailable).equals(homeChipCacheSuffix(dynamic)),
-                "newly loaded chips invalidate cached empty Home");
+        check(unavailable.topics.equals(Arrays.asList(
+                "Music", "Gaming", "News", "Sports", "Live", "Comedy", "Entertainment")),
+                "failed Home chip fetch uses the functional fork defaults");
+        check(field(field(homeTopics(unavailable).getChipCloud(), 1), 91394224) != null,
+                "fallback chips render natively");
         InnertubeEndpoint.availableTopics = Arrays.asList(
                 new InnertubeEndpoint.HomeTopic("Baking", ""), new InnertubeEndpoint.HomeTopic("DIY Projects", ""),
                 new InnertubeEndpoint.HomeTopic("Recently Uploaded", ""), new InnertubeEndpoint.HomeTopic("Music", ""),
@@ -380,8 +394,10 @@ class HomeShortcutsCheck {
         check(integer(field(field(filteredData.getC(0).getChipCloud(), 1, 1), 91394224), 9) == 1,
                 "routed selection survives response");
         InnertubeEndpoint.searched = "";
+        int searchesBeforeRefresh = InnertubeEndpoint.searchCount;
         check(Arrays.equals(filtered, routedTopic("FEwhat_to_watch", new Request("vtphome:Baking")))
-                && InnertubeEndpoint.searched.isEmpty(), "topic-specific cache");
+                && InnertubeEndpoint.searchCount == searchesBeforeRefresh + 1,
+                "refresh fetches topic results instead of serving a cached page");
         routedTopic("FEwhat_to_watch", new Request("vtphome:Music"));
         check(InnertubeEndpoint.searched.equals("Music"), "different topic does not reuse cache");
         routedTopic("FEwhat_to_watch", new Request("vtphome:Recently Uploaded"));
@@ -451,6 +467,7 @@ class HomeTopicsParserCheck {
         }
     }
 """ + extract_innertube("    private static List<HomeTopic> parseHomeTopics(") + "\n" + \
+    extract_innertube("    private static String homeChipTitle(") + "\n" + \
     extract_innertube("    private static String runs(") + """
     static void check(boolean value, String message) {
         if (!value) throw new AssertionError(message);
@@ -492,7 +509,6 @@ class HomeTopicsParserCheck {
 }
 """
 
-assert endpoint.count("+ homeChipCacheSuffix(homeTopics)") == 2
 with tempfile.TemporaryDirectory() as directory:
     directory = Path(directory)
     test = directory / "HomeShortcutsCheck.java"

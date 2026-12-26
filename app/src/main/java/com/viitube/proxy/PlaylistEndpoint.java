@@ -192,7 +192,8 @@ public class PlaylistEndpoint implements Endpoint {
             synchronized (LOADED) {
                 loaded = LOADED.get(key);
             }
-            if (loaded == null || System.currentTimeMillis() - loaded.loadedAt > LOADED_MAX_AGE_MS) {
+            if (YoutubeiEndpoint.forceFreshBrowse() || loaded == null
+                    || System.currentTimeMillis() - loaded.loadedAt > LOADED_MAX_AGE_MS) {
                 loaded = new LoadedPlaylist();
                 JSONObject response = InnertubeEndpoint.request("browse",
                         InnertubeEndpoint.context(config).put("browseId", "VL" + playlistId), config);
