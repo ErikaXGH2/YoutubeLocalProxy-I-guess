@@ -4121,15 +4121,40 @@ final class YoutubeiResponses {
     private static final int DOWNLOAD_BUTTON_VERSION = 14;
 
     private static byte[] categoryMetadataRows(String category) {
-        if (!isClient143853() || category == null || category.trim().isEmpty()) return null;
-        com.viitube.proxy.proto.ProtoWriter valueRun = new com.viitube.proxy.proto.ProtoWriter();
-        valueRun.writeString(1, category.trim());
-        valueRun.writeUInt32(8, 0xff065fd4);
+        return watchMetadataRows(category, null);
+    }
+
+    private static byte[] watchMetadataRows(String category, List<String[]> musicRows) {
+        if (!isClient143853()) return null;
+        com.viitube.proxy.proto.ProtoWriter container = new com.viitube.proxy.proto.ProtoWriter();
+        boolean hasRows = false;
+        if (category != null && !category.trim().isEmpty()) {
+            container.writeBytes(1, metadataRow(tr("Category"), category.trim(), true));
+            hasRows = true;
+        }
+        if (musicRows != null && !musicRows.isEmpty()) {
+            container.writeBytes(1, metadataRow(tr("Music in this video"), "", false));
+            for (String[] musicRow : musicRows) {
+                if (musicRow == null || musicRow.length < 2
+                        || musicRow[0] == null || musicRow[0].trim().isEmpty()
+                        || musicRow[1] == null || musicRow[1].trim().isEmpty()) continue;
+                container.writeBytes(1, metadataRow(tr(musicRow[0].trim()), musicRow[1].trim(), false));
+                hasRows = true;
+            }
+        }
+        return hasRows ? rawField(71271859, container.toByteArray()) : null;
+    }
+
+    private static byte[] metadataRow(String label, String value, boolean blueValue) {
         com.viitube.proxy.proto.ProtoWriter row = new com.viitube.proxy.proto.ProtoWriter();
-        row.writeBytes(1, formattedBytes(tr("Category")));
-        row.writeBytes(2, rawField(1, valueRun.toByteArray()));
-        byte[] supportedRow = rawField(71300886, row.toByteArray());
-        return rawField(71271859, rawField(1, supportedRow));
+        row.writeBytes(1, formattedBytes(label));
+        if (value != null && !value.isEmpty()) {
+            com.viitube.proxy.proto.ProtoWriter valueRun = new com.viitube.proxy.proto.ProtoWriter();
+            valueRun.writeString(1, value);
+            if (blueValue) valueRun.writeUInt32(8, 0xff065fd4);
+            row.writeBytes(2, rawField(1, valueRun.toByteArray()));
+        }
+        return rawField(71300886, row.toByteArray());
     }
 
     private static AndroidFullNextProto.SlimVideoMetadataRenderer slimMetadata(
@@ -4152,7 +4177,7 @@ final class YoutubeiResponses {
         byte[] hashtagBadge = watchHashtagBadge(video.title, video.description);
         if (hashtagBadge != null) slim.setTopBadge(hashtagBadge);
         if (!description.isEmpty()) slim.setDescription(watchDescription(description));
-        slim.setMetadataRows(categoryMetadataRows(video.category));
+        slim.setMetadataRows(watchMetadataRows(video.category, video.musicMetadataRows));
         long dislikes = parseCount(video.dislikes);
         slim.addButtons(likeButton(video.id, true, likes, tr("Like"), "LIKE".equals(page.likeStatus)));
         slim.addButtons(likeButton(video.id, false, dislikes, tr("Dislike"), "DISLIKE".equals(page.likeStatus)));

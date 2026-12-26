@@ -17,7 +17,7 @@ def extract(signature):
 
 java = """
 import com.viitube.proxy.proto.*;
-import java.util.Arrays;
+import java.util.*;
 class WatchCategoryCheck {
     static final ThreadLocal<Integer> CLIENT_VERSION = new ThreadLocal<Integer>();
     static final ThreadLocal<String> CLIENT_VERSION_FULL = new ThreadLocal<String>();
@@ -27,6 +27,8 @@ class WatchCategoryCheck {
     "    static boolean isClient143853() {",
     "    private static byte[] rawField(",
     "    private static byte[] formattedBytes(",
+    "    private static byte[] metadataRow(",
+    "    private static byte[] watchMetadataRows(",
     "    private static byte[] categoryMetadataRows(",
 )) + """
     static void check(boolean value, String message) {
@@ -44,7 +46,11 @@ class WatchCategoryCheck {
         setClientVersion(14, "14.38.53");
         check(categoryMetadataRows(null) == null, "null category");
         check(categoryMetadataRows("  ") == null, "empty category");
-        byte[] rows = categoryMetadataRows("People & Blogs");
+        java.util.List<String[]> music = Arrays.asList(
+            new String[]{"Song", "Born Under A Bad Sign (Live)"},
+            new String[]{"Artist", "Gary Clark Jr., Booker T. Jones, John Mayer"},
+            new String[]{"Licensed to YouTube by", "WMG"});
+        byte[] rows = watchMetadataRows("Music", music);
         AndroidFullNextProto.SlimVideoMetadataRenderer slim =
             new AndroidFullNextProto.SlimVideoMetadataRenderer().setMetadataRows(rows);
         byte[] encoded = slim.toByteArray();
@@ -58,11 +64,26 @@ class WatchCategoryCheck {
         check(label.readTag() == 10 && label.readString().equals("Category"), "label");
         check(!label.hasMore(), "native layout supplies label weight");
         ProtoReader value = field(field(row, 2), 1);
-        check(value.readTag() == 10 && value.readString().equals("People & Blogs"), "category");
+        check(value.readTag() == 10 && value.readString().equals("Music"), "category");
         check(value.readTag() == 64 && value.readInt32() == 0xff065fd4, "blue text");
         check(!value.hasMore(), "value is not bold");
+        ProtoReader header = field(field(container, 1), 71300886);
+        ProtoReader headerLabel = field(field(header, 1), 1);
+        check(headerLabel.readTag() == 10 && headerLabel.readString().equals("Music in this video"),
+              "music section header");
+        check(!header.hasMore(), "header has no value");
+        ProtoReader songRow = field(field(container, 1), 71300886);
+        ProtoReader songLabel = field(field(songRow, 1), 1);
+        check(songLabel.readTag() == 10 && songLabel.readString().equals("Song"), "song label");
+        ProtoReader songValue = field(field(songRow, 2), 1);
+        check(songValue.readTag() == 10
+              && songValue.readString().equals("Born Under A Bad Sign (Live)"), "song title");
+        check(!songValue.hasMore(), "music value is not blue");
+        check(watchMetadataRows("Music", null) != null, "category without music");
+        check(watchMetadataRows("", music) != null, "music without category");
         setClientVersion(14, "14.38.52");
         check(categoryMetadataRows("Music") == null, "other versions unchanged");
+        check(watchMetadataRows("Music", music) == null, "music rows are version-gated");
     }
 }
 """

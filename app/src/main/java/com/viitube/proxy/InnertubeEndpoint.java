@@ -913,6 +913,7 @@ public class InnertubeEndpoint implements Endpoint {
                 ? ENRICH_POOL.submit(new LikesTask(page.video, context, config.getBool("ryd_enabled", true))) : null;
 
         JSONObject response = post("next", watchNextPayload(videoId, config), config);
+        page.video.musicMetadataRows.addAll(musicMetadataRows(response));
 
         JSONObject primary = firstObject(response, "videoPrimaryInfoRenderer");
         if (primary != null) {
@@ -968,6 +969,65 @@ public class InnertubeEndpoint implements Endpoint {
             COMMENT_CREATORS.put(videoId, new String[]{page.ownerAvatar, creatorName});
         }
         return page;
+    }
+
+    private static List<String[]> musicMetadataRows(JSONObject response) {
+        List<String[]> rows = new ArrayList<String[]>();
+        JSONObject musicSection = firstObject(response, "videoDescriptionMusicSectionRenderer");
+        JSONArray carousels = musicSection == null ? null : musicSection.optJSONArray("carouselLockups");
+        for (int i = 0; carousels != null && i < carousels.length(); i++) {
+            JSONObject carousel = carousels.optJSONObject(i);
+            JSONObject lockup = carousel == null ? null : carousel.optJSONObject("carouselLockupRenderer");
+            JSONArray infoRows = lockup == null ? null : lockup.optJSONArray("infoRows");
+            for (int j = 0; infoRows != null && j < infoRows.length(); j++) {
+                JSONObject entry = infoRows.optJSONObject(j);
+                JSONObject info = entry == null ? null : entry.optJSONObject("infoRowRenderer");
+                if (info == null) continue;
+                addMusicMetadataRow(rows, runs(info.optJSONObject("title")),
+                        runs(info.optJSONObject("defaultMetadata")));
+            }
+        }
+
+        List<JSONObject> containers = new ArrayList<JSONObject>();
+        collectObjects(response, "metadataRowContainerRenderer", containers, 16);
+        for (JSONObject container : containers) {
+            JSONArray legacyRows = container.optJSONArray("rows");
+            for (int i = 0; legacyRows != null && i < legacyRows.length(); i++) {
+                JSONObject entry = legacyRows.optJSONObject(i);
+                JSONObject row = entry == null ? null : entry.optJSONObject("metadataRowRenderer");
+                if (row == null) continue;
+                JSONArray contents = row.optJSONArray("contents");
+                addMusicMetadataRow(rows, runs(row.optJSONObject("title")),
+                        contents == null || contents.length() == 0
+                                ? "" : runs(contents.optJSONObject(0)));
+            }
+        }
+
+        boolean hasSong = false;
+        for (String[] row : rows) {
+            if ("Song".equals(row[0]) || "Music".equals(row[0])) {
+                hasSong = true;
+                break;
+            }
+        }
+        return hasSong ? rows : new ArrayList<String[]>();
+    }
+
+    private static void addMusicMetadataRow(List<String[]> rows, String rawLabel, String value) {
+        String label = rawLabel == null ? "" : rawLabel.trim();
+        String normalized = label.toUpperCase(Locale.US);
+        if ("SONG".equals(normalized)) label = "Song";
+        else if ("MUSIC".equals(normalized)) label = "Music";
+        else if ("ARTIST".equals(normalized)) label = "Artist";
+        else if ("ALBUM".equals(normalized)) label = "Album";
+        else if ("WRITERS".equals(normalized)) label = "Writers";
+        else if (normalized.startsWith("LICENSED")) label = "Licensed to YouTube by";
+        else return;
+        if (value == null || value.trim().isEmpty()) return;
+        for (String[] existing : rows) {
+            if (label.equals(existing[0]) && value.equals(existing[1])) return;
+        }
+        rows.add(new String[]{label, value.trim()});
     }
 
     private static JSONObject watchNextPayload(String videoId, Config config) throws Exception {
@@ -3585,6 +3645,7 @@ public class InnertubeEndpoint implements Endpoint {
         String published = "";
         String thumbnail = "";
         String category = "";
+        final List<String[]> musicMetadataRows = new ArrayList<String[]>();
         /** Picture of the channel, as the feed answer carried it. */
         String channelAvatar = "";
 
@@ -3603,6 +3664,9 @@ public class InnertubeEndpoint implements Endpoint {
             copy.published = published;
             copy.thumbnail = thumbnail;
             copy.category = category;
+            for (String[] row : musicMetadataRows) {
+                copy.musicMetadataRows.add(new String[]{row[0], row[1]});
+            }
             return copy;
         }
     }
