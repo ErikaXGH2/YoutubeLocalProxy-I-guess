@@ -69,7 +69,8 @@ public class CaptionsEndpoint implements Endpoint {
             android.util.Log.i(TAG, "no track " + language + " for " + videoId);
             return xml("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<transcript/>");
         }
-        return xml(transcript(videoId, track, config, context));
+        return xml(transcript(videoId, track, config, context,
+                nativeAutoCaptionVersion(query.get("native_caption_version"))));
     }
 
     /** The tracks of a video, read out of the same player answer the streams come from. */
@@ -193,10 +194,12 @@ public class CaptionsEndpoint implements Endpoint {
     }
 
     /** One track as the plain transcript the apps parse, kept on this phone for a day. */
-    static String transcript(String videoId, Track track, Config config, Context context) {
-        String key = videoId + "_" + track.languageCode + "_" + track.kind + "_" + track.name;
+    static String transcript(String videoId, Track track, Config config, Context context,
+                             boolean nativeAutoCaptionStyle) {
+        String key = videoId + "_" + track.languageCode + "_" + track.kind + "_" + track.name
+                + (nativeAutoCaptionStyle ? "_native" : "");
         File cache = context == null
-                ? null : HttpClient.cacheFile(context.getCacheDir(), "captions_v2", key);
+                ? null : HttpClient.cacheFile(context.getCacheDir(), "captions_v3", key);
         if (cache != null && HttpClient.isFresh(cache, MAX_AGE_MS)) {
             try {
                 return HttpClient.readFile(cache);
@@ -208,7 +211,7 @@ public class CaptionsEndpoint implements Endpoint {
             String userAgent = config.getString("user_agent",
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:102.0) Gecko/20100101 Firefox/102.0");
             converted = toTranscript(HttpClient.getUrl(track.url, userAgent),
-                    "asr".equalsIgnoreCase(track.kind));
+                    nativeAutoCaptionStyle && "asr".equalsIgnoreCase(track.kind));
         } catch (Exception e) {
             android.util.Log.w(TAG, "Subtitles of " + videoId + " (" + track.languageCode
                     + ") failed: " + e);
@@ -223,17 +226,21 @@ public class CaptionsEndpoint implements Endpoint {
         return converted;
     }
 
+    private static boolean nativeAutoCaptionVersion(String version) {
+        return "13".equals(version) || "14".equals(version);
+    }
+
     /**
      * YouTube's answer is `<timedtext format="3"><body><p t="1360" d="1680">text</p>`, with the
      * words of a track it wrote itself split into `<s>` pieces inside the line. The apps read
      * `<transcript><text start="1.36" dur="1.68">`, so the times become seconds. Auto-generated
-     * speech segments stay word-level; uploaded captions keep their original phrase cues.
+     * speech segments stay together as one phrase cue, like YouTube's caption display.
      */
     static String toTranscript(String timedtext) {
         return toTranscript(timedtext, false);
     }
 
-    static String toTranscript(String timedtext, boolean wordByWord) {
+    static String toTranscript(String timedtext, boolean nativeAutoCaptionStyle) {
         StringBuilder out = new StringBuilder(Math.max(256, timedtext.length() / 2));
         out.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<transcript>");
         java.util.regex.Matcher cue = java.util.regex.Pattern
@@ -246,7 +253,7 @@ public class CaptionsEndpoint implements Endpoint {
             long start = attribute(attributes, "t");
             long duration = attribute(attributes, "d");
             if (start < 0) continue;
-            if (wordByWord && appendWordCaptions(out, body, start, duration)) {
+            if (nativeAutoCaptionStyle && appendAutoCaption(out, body, start, duration)) {
                 found = true;
                 continue;
             }
@@ -262,66 +269,33 @@ public class CaptionsEndpoint implements Endpoint {
         return out.append("</transcript>").toString();
     }
 
-    private static boolean appendWordCaptions(StringBuilder out, String body,
-                                               long cueStart, long cueDuration) {
-        java.util.regex.Matcher segment = java.util.regex.Pattern
-                .compile("<s\\b([^>]*)>(.*?)</s>", java.util.regex.Pattern.DOTALL)
-                .matcher(body);
-        java.util.List<String[]> segments = new java.util.ArrayList<String[]>();
-        while (segment.find()) {
-            String text = segment.group(2).replaceAll("<[^>]*>", "").trim();
-            if (text.isEmpty()) continue;
-            segments.add(new String[]{Long.toString(attribute(segment.group(1), "t")), text});
-        }
-        if (segments.isEmpty()) return false;
-
-        long[] offsets = new long[segments.size()];
-        for (int i = 0; i < segments.size(); i++) {
-            offsets[i] = Long.parseLong(segments.get(i)[0]);
-        }
-        for (int i = 0; i < offsets.length;) {
-            if (offsets[i] >= 0) {
-                i++;
-                continue;
-            }
-            int end = i;
-            while (end < offsets.length && offsets[end] < 0) end++;
-            boolean leading = i == 0;
-            long startOffset = leading ? 0 : offsets[i - 1];
-            long endOffset = end < offsets.length ? offsets[end] : cueDuration;
-            if (endOffset <= startOffset) endOffset = startOffset;
-            int missing = end - i;
-            long intervals = leading ? Math.max(1, missing) : missing + 1L;
-            long step = (endOffset - startOffset) / intervals;
-            for (int j = 0; j < missing; j++) {
-                offsets[i + j] = startOffset + step * (leading ? j : j + 1);
-            }
-            i = end;
-        }
-
-        for (int i = 0; i < segments.size(); i++) {
-            java.util.regex.Matcher tokens = java.util.regex.Pattern.compile("\\S+")
-                    .matcher(segments.get(i)[1]);
-            java.util.List<String> words = new java.util.ArrayList<String>();
-            while (tokens.find()) words.add(tokens.group());
-            if (words.isEmpty()) continue;
-
-            long segmentOffset = offsets[i];
-            long segmentEnd = i + 1 < offsets.length ? offsets[i + 1] : cueDuration;
-            long segmentDuration = segmentEnd > segmentOffset
-                    ? segmentEnd - segmentOffset : 0;
-            long wordStep = segmentDuration > 0
-                    ? Math.max(1, segmentDuration / words.size()) : 0;
-            for (int j = 0; j < words.size(); j++) {
-                long wordOffset = segmentOffset + wordStep * j;
-                long wordDuration = j == words.size() - 1
-                        ? segmentDuration - wordStep * j : wordStep;
-                out.append("<text start=\"").append(seconds(cueStart + wordOffset)).append('"');
-                if (wordDuration > 0) out.append(" dur=\"").append(seconds(wordDuration)).append('"');
-                out.append(" a=\"1\">").append(words.get(j)).append("</text>");
-            }
-        }
+    private static boolean appendAutoCaption(StringBuilder out, String body,
+                                              long cueStart, long cueDuration) {
+        String text = autoCaptionText(body);
+        if (text.isEmpty()) return false;
+        out.append("<text start=\"").append(seconds(cueStart)).append('"');
+        if (cueDuration > 0) out.append(" dur=\"").append(seconds(cueDuration)).append('"');
+        out.append('>').append(text).append("</text>");
         return true;
+    }
+
+    private static String autoCaptionText(String body) {
+        java.util.regex.Matcher segment = java.util.regex.Pattern
+                .compile("<s\\b[^>]*>(.*?)</s>", java.util.regex.Pattern.DOTALL)
+                .matcher(body);
+        StringBuilder text = new StringBuilder();
+        while (segment.find()) {
+            String part = segment.group(1).replaceAll("<[^>]*>", "");
+            if (part.isEmpty()) continue;
+            if (text.length() > 0 && !Character.isWhitespace(text.charAt(text.length() - 1))
+                    && !Character.isWhitespace(part.charAt(0))
+                    && part.charAt(0) != '\'' && part.charAt(0) != '\u2019'
+                    && part.charAt(0) != '-' && part.charAt(0) != '\u2011') {
+                text.append(' ');
+            }
+            text.append(part);
+        }
+        return (text.length() == 0 ? body.replaceAll("<[^>]*>", "") : text.toString()).trim();
     }
 
     /** The value of one attribute of a cue, in milliseconds, or -1. */
@@ -361,10 +335,17 @@ public class CaptionsEndpoint implements Endpoint {
      * wrote it rather than the channel.
      */
     static String proxyUrl(String baseUrl, String videoId, Track track) {
+        return proxyUrl(baseUrl, videoId, track, 0);
+    }
+
+    static String proxyUrl(String baseUrl, String videoId, Track track, int clientMajorVersion) {
         StringBuilder url = new StringBuilder(baseUrl).append("/api/timedtext?v=").append(videoId)
                 .append("&lang=").append(encode(track.languageCode));
         if (!track.kind.isEmpty()) url.append("&kind=").append(encode(track.kind));
         if (!track.name.isEmpty()) url.append("&name=").append(encode(track.name));
+        if (clientMajorVersion == 13 || clientMajorVersion == 14) {
+            url.append("&native_caption_version=").append(clientMajorVersion);
+        }
         return url.toString();
     }
 

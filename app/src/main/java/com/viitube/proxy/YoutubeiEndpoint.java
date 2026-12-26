@@ -2516,7 +2516,7 @@ public class YoutubeiEndpoint implements Endpoint {
                 ? CaptionsEndpoint.tracksOf(player)
                 : java.util.Collections.<CaptionsEndpoint.Track>emptyList()) {
             info.captions.add(new YoutubeiResponses.CaptionTrack(
-                    CaptionsEndpoint.proxyUrl(base, videoId, track), track.languageName,
+                    CaptionsEndpoint.proxyUrl(base, videoId, track, version), track.languageName,
                     track.languageCode, track.vssId, track.translatable));
         }
         // A stream that is live now has no file at all, only YouTube's HLS playlist, which the
