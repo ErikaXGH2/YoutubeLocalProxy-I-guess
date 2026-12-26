@@ -174,31 +174,21 @@ public class InnertubeEndpoint implements Endpoint {
     }
 
     private static List<HomeTopic> parseHomeTopics(JSONObject response) {
-        List<JSONObject> clouds = new ArrayList<JSONObject>();
-        collectObjects(response, "chipCloudRenderer", clouds, 8);
-        collectObjects(response, "chipCloudViewModel", clouds, 8);
+        List<JSONObject> chips = new ArrayList<JSONObject>();
+        collectObjects(response, "chipCloudChipRenderer", chips, 100);
+        collectObjects(response, "chipViewModel", chips, 100);
         List<HomeTopic> topics = new ArrayList<HomeTopic>();
         java.util.HashSet<String> seen = new java.util.HashSet<String>();
-        for (JSONObject cloud : clouds) {
-            JSONArray chips = cloud.optJSONArray("chips");
-            if (chips == null) continue;
-            for (int i = 0; i < chips.length(); i++) {
-                JSONObject wrapper = chips.optJSONObject(i);
-                if (wrapper == null) continue;
-                JSONObject chip = wrapper.optJSONObject("chipCloudChipRenderer");
-                if (chip == null) chip = wrapper.optJSONObject("chipViewModel");
-                if (chip == null) continue;
-                JSONObject text = chip.optJSONObject("text");
-                String title = runs(text).trim();
-                if (title.isEmpty() && text != null) title = text.optString("content", "").trim();
-                if (title.isEmpty() || "All".equalsIgnoreCase(title) || !seen.add(title)) continue;
-                JSONObject navigation = chip.optJSONObject("navigationEndpoint");
-                JSONObject browse = navigation == null ? null : navigation.optJSONObject("browseEndpoint");
-                String params = browse == null || !"FEwhat_to_watch".equals(browse.optString("browseId", ""))
-                        ? "" : browse.optString("params", "");
-                topics.add(new HomeTopic(title, params));
-            }
-            if (!topics.isEmpty()) break;
+        for (JSONObject chip : chips) {
+            JSONObject text = chip.optJSONObject("text");
+            String title = runs(text).trim();
+            if (title.isEmpty() && text != null) title = text.optString("content", "").trim();
+            if (title.isEmpty() || "All".equalsIgnoreCase(title) || !seen.add(title)) continue;
+            JSONObject navigation = chip.optJSONObject("navigationEndpoint");
+            JSONObject browse = navigation == null ? null : navigation.optJSONObject("browseEndpoint");
+            String params = browse == null || !"FEwhat_to_watch".equals(browse.optString("browseId", ""))
+                    ? "" : browse.optString("params", "");
+            topics.add(new HomeTopic(title, params));
         }
         return topics;
     }

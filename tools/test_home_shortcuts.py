@@ -462,13 +462,15 @@ class HomeTopicsParserCheck {
                 .put("navigationEndpoint", navigation));
     }
     public static void main(String[] args) {
-        JSONObject renderer = new JSONObject().put("chips", new JSONArray()
-                .put(chip("chipCloudChipRenderer", "All", "", false))
-                .put(chip("chipCloudChipRenderer", "Gaming", "filter-gaming", false))
-                .put(chip("chipCloudChipRenderer", "Gaming", "duplicate", false)));
-        List<HomeTopic> topics = parseHomeTopics(new JSONObject().put("chipCloudRenderer", renderer));
+        JSONObject feedBar = new JSONObject().put("feedFilterChipBarRenderer",
+                new JSONObject().put("contents", new JSONArray()
+                        .put(chip("chipCloudChipRenderer", "All", "", false))
+                        .put(chip("chipCloudChipRenderer", "Gaming", "filter-gaming", false))
+                        .put(chip("chipCloudChipRenderer", "Gaming", "duplicate", false))));
+        List<HomeTopic> topics = parseHomeTopics(feedBar);
         check(topics.size() == 1 && topics.get(0).title.equals("Gaming")
-                && topics.get(0).params.equals("filter-gaming"), "legacy chips skip All and deduplicate");
+                && topics.get(0).params.equals("filter-gaming"),
+                "feed filter chip bar skips All and deduplicates");
         JSONObject viewModel = new JSONObject().put("chips", new JSONArray()
                 .put(chip("chipViewModel", "Music", "filter-music", true)));
         topics = parseHomeTopics(new JSONObject().put("chipCloudViewModel", viewModel));
