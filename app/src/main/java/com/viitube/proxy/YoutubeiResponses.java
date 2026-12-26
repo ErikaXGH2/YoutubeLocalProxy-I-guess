@@ -756,6 +756,7 @@ final class YoutubeiResponses {
     /** What the 10.x tabs show besides the feed: the signed-in account's own things. */
     static final class HomeExtras {
         List<String> topics = new java.util.ArrayList<String>();
+        java.util.Map<String, String> topicParams = new java.util.HashMap<String, String>();
         String selectedTopic = "";
         boolean showHomeShortcuts = true;
         List<ChannelEndpoint.Post> posts = new java.util.ArrayList<ChannelEndpoint.Post>();

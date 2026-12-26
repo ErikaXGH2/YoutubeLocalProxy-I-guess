@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the 2019 Home shortcuts and their native navigation without Gradle."""
+"""Check the 2019 Home chips, shortcuts, and native navigation without Gradle."""
 
 from pathlib import Path
 import subprocess
@@ -9,6 +9,7 @@ root = Path(__file__).resolve().parents[1]
 proto_dir = root / "app/src/main/java/com/viitube/proxy/proto"
 source = (root / "app/src/main/java/com/viitube/proxy/YoutubeiResponses.java").read_text()
 endpoint = (root / "app/src/main/java/com/viitube/proxy/YoutubeiEndpoint.java").read_text()
+innertube = (root / "app/src/main/java/com/viitube/proxy/InnertubeEndpoint.java").read_text()
 
 
 def extract(signature, start=0):
@@ -19,6 +20,10 @@ def extract_endpoint(signature):
     start = endpoint.index(signature)
     return endpoint[start:endpoint.index("\n    }", start) + len("\n    }")]
 
+def extract_innertube(signature):
+    start = innertube.index(signature)
+    return innertube[start:innertube.index("\n    }", start) + len("\n    }")]
+
 
 tab = "    private static VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs tab("
 second_tab = source.index(tab, source.index(tab) + 1)
@@ -27,6 +32,7 @@ route = endpoint[route_start:endpoint.index(
     "\n        YoutubeiResponses.HomeExtras homeTopics", route_start)]
 java = """
 import com.viitube.proxy.proto.*;
+import org.json.*;
 import java.util.*;
 class HomeShortcutsCheck {
     static final int PIVOT_BAR_VERSION = 12;
@@ -37,9 +43,27 @@ class HomeShortcutsCheck {
     static String tr(String s) { return s; }
     static class InnertubeEndpoint {
         static String searched = "";
+        static String browsedParams = "";
         static boolean fail = false;
         static boolean empty = false;
+        static List<HomeTopic> availableTopics = new ArrayList<HomeTopic>(Arrays.asList(
+                new HomeTopic("Baking", ""), new HomeTopic("DIY Projects", ""),
+                new HomeTopic("Recently Uploaded", ""), new HomeTopic("Music", ""),
+                new HomeTopic("Gaming", ""), new HomeTopic("News", ""), new HomeTopic("Movies", "")));
+        static class HomeTopic {
+            String title;
+            String params;
+            HomeTopic(String title, String params) { this.title = title; this.params = params; }
+        }
+        static List<HomeTopic> homeTopics(Config config) {
+            return new ArrayList<HomeTopic>(availableTopics);
+        }
         static class SearchPage { List<Video> videos = new ArrayList<>(); }
+        static List<Video> homeTopicFeed(String params, int count, Config config) {
+            if (fail) throw new RuntimeException("browse unavailable");
+            browsedParams = params;
+            return Arrays.asList(new Video("browse-filtered"));
+        }
         static List<Video> recentlyUploaded(int count, Config config) throws Exception {
             if (fail) throw new Exception("search unavailable");
             searched = "recent";
@@ -60,6 +84,7 @@ class HomeShortcutsCheck {
     }
     static class HomeExtras {
         List<String> topics = new ArrayList<>();
+        Map<String, String> topicParams = new HashMap<>();
         String selectedTopic = "";
         boolean showHomeShortcuts = true;
         List<ChannelEndpoint.Post> posts = new ArrayList<>();
@@ -292,6 +317,31 @@ class HomeShortcutsCheck {
             check(stringField(field(field(chip, 2), 1), 1).equals(labels[i]), "chip order and label");
         }
         check(field(selectedCloud, 1, labels.length) == null, "no search-history chips");
+        InnertubeEndpoint.availableTopics = Arrays.asList(
+                new InnertubeEndpoint.HomeTopic("Woodworking", "home-filter-token"),
+                new InnertubeEndpoint.HomeTopic("Space", ""));
+        HomeExtras dynamic = homeTopicExtras("Woodworking", new Config());
+        check(dynamic.topics.equals(Arrays.asList("Woodworking", "Space"))
+                && dynamic.topicParams.get("Woodworking").equals("home-filter-token"),
+                "chips and browse filters come from YouTube");
+        byte[] dynamicCloud = homeTopics(dynamic).getChipCloud();
+        check(stringField(field(field(field(field(dynamicCloud, 1, 1), 91394224), 2), 1), 1)
+                .equals("Woodworking"), "fetched chip is rendered natively");
+        client2019 = true;
+        InnertubeEndpoint.browsedParams = "";
+        routedTopic("FEwhat_to_watch", new Request("vtphome:Woodworking"));
+        check(InnertubeEndpoint.browsedParams.equals("home-filter-token"),
+                "fetched chip uses YouTube browse filter");
+        InnertubeEndpoint.availableTopics = new ArrayList<InnertubeEndpoint.HomeTopic>();
+        HomeExtras unavailable = homeTopicExtras("", new Config());
+        check(unavailable.topics.isEmpty()
+                && field(field(homeTopics(unavailable).getChipCloud(), 1), 91394224) != null,
+                "unavailable chips do not fall back to fake topics");
+        InnertubeEndpoint.availableTopics = Arrays.asList(
+                new InnertubeEndpoint.HomeTopic("Baking", ""), new InnertubeEndpoint.HomeTopic("DIY Projects", ""),
+                new InnertubeEndpoint.HomeTopic("Recently Uploaded", ""), new InnertubeEndpoint.HomeTopic("Music", ""),
+                new InnertubeEndpoint.HomeTopic("Gaming", ""), new InnertubeEndpoint.HomeTopic("News", ""),
+                new InnertubeEndpoint.HomeTopic("Movies", ""));
         client2019 = true;
         List<InnertubeEndpoint.Video> many = Arrays.asList(
                 new InnertubeEndpoint.Video("1"), new InnertubeEndpoint.Video("2"),
@@ -375,16 +425,99 @@ class HomeShortcutsCheck {
 }
 """
 
+parser_java = """
+class HomeTopicsParserCheck {
+    static class HomeTopic {
+        final String title;
+        final String params;
+        HomeTopic(String title, String params) { this.title = title; this.params = params; }
+    }
+    static void collectObjects(Object node, String key, java.util.List<JSONObject> result, int limit) {
+        if (result.size() >= limit) return;
+        if (node instanceof JSONObject) {
+            JSONObject object = (JSONObject) node;
+            JSONObject found = object.optJSONObject(key);
+            if (found != null) result.add(found);
+            java.util.Iterator<String> names = object.keys();
+            while (names.hasNext() && result.size() < limit)
+                collectObjects(object.opt(names.next()), key, result, limit);
+        } else if (node instanceof JSONArray) {
+            JSONArray array = (JSONArray) node;
+            for (int i = 0; i < array.length() && result.size() < limit; i++)
+                collectObjects(array.opt(i), key, result, limit);
+        }
+    }
+""" + extract_innertube("    private static List<HomeTopic> parseHomeTopics(") + "\n" + \
+    extract_innertube("    private static String runs(") + """
+    static void check(boolean value, String message) {
+        if (!value) throw new AssertionError(message);
+    }
+    static JSONObject chip(String wrapper, String label, String params, boolean simpleText) {
+        JSONObject text = simpleText
+                ? new JSONObject().put("content", label)
+                : new JSONObject().put("runs", new JSONArray().put(new JSONObject().put("text", label)));
+        JSONObject navigation = new JSONObject().put("browseEndpoint", new JSONObject()
+                .put("browseId", "FEwhat_to_watch").put("params", params));
+        return new JSONObject().put(wrapper, new JSONObject().put("text", text)
+                .put("navigationEndpoint", navigation));
+    }
+    public static void main(String[] args) {
+        JSONObject renderer = new JSONObject().put("chips", new JSONArray()
+                .put(chip("chipCloudChipRenderer", "All", "", false))
+                .put(chip("chipCloudChipRenderer", "Gaming", "filter-gaming", false))
+                .put(chip("chipCloudChipRenderer", "Gaming", "duplicate", false)));
+        List<HomeTopic> topics = parseHomeTopics(new JSONObject().put("chipCloudRenderer", renderer));
+        check(topics.size() == 1 && topics.get(0).title.equals("Gaming")
+                && topics.get(0).params.equals("filter-gaming"), "legacy chips skip All and deduplicate");
+        JSONObject viewModel = new JSONObject().put("chips", new JSONArray()
+                .put(chip("chipViewModel", "Music", "filter-music", true)));
+        topics = parseHomeTopics(new JSONObject().put("chipCloudViewModel", viewModel));
+        check(topics.size() == 1 && topics.get(0).title.equals("Music")
+                && topics.get(0).params.equals("filter-music"), "view-model chip parsing");
+        JSONObject wrongDestination = chip("chipCloudChipRenderer", "Channel", "not-home", false)
+                .optJSONObject("chipCloudChipRenderer");
+        wrongDestination.optJSONObject("navigationEndpoint").optJSONObject("browseEndpoint")
+                .put("browseId", "UCchannel");
+        topics = parseHomeTopics(new JSONObject().put("chipCloudRenderer",
+                new JSONObject().put("chips", new JSONArray()
+                        .put(new JSONObject().put("chipCloudChipRenderer", wrongDestination)))));
+        check(topics.size() == 1 && topics.get(0).params.isEmpty(),
+                "non-Home chip params are not used for Home filtering");
+    }
+}
+"""
+
 assert endpoint.count('YoutubeiResponses.isClient143853() ? "_controls6postdetail_" + homeTopics.showHomeShortcuts : ""') == 2
 with tempfile.TemporaryDirectory() as directory:
     directory = Path(directory)
     test = directory / "HomeShortcutsCheck.java"
-    test.write_text(java)
+    test.write_text(java + parser_java)
     log = directory / "android/util/Log.java"
     log.parent.mkdir(parents=True)
     log.write_text("package android.util; public class Log { "
                    "public static int w(String t, String m, Throwable e) { return 0; } "
                    "public static int i(String t, String m) { return 0; } }")
+    json_dir = directory / "org/json"
+    json_dir.mkdir(parents=True)
+    (json_dir / "JSONObject.java").write_text(
+        "package org.json; import java.util.*; public class JSONObject { "
+        "private final Map<String,Object> values = new LinkedHashMap<>(); "
+        "public JSONObject put(String key,Object value) { values.put(key,value); return this; } "
+        "public JSONObject optJSONObject(String key) { Object v=values.get(key); return v instanceof JSONObject?(JSONObject)v:null; } "
+        "public JSONArray optJSONArray(String key) { Object v=values.get(key); return v instanceof JSONArray?(JSONArray)v:null; } "
+        "public String optString(String key,String fallback) { Object v=values.get(key); return v instanceof String?(String)v:fallback; } "
+        "public Object opt(String key) { return values.get(key); } "
+        "public boolean has(String key) { return values.containsKey(key); } "
+        "public Iterator<String> keys() { return values.keySet().iterator(); } }")
+    (json_dir / "JSONArray.java").write_text(
+        "package org.json; import java.util.*; public class JSONArray { "
+        "private final List<Object> values = new ArrayList<>(); "
+        "public JSONArray put(Object value) { values.add(value); return this; } "
+        "public int length() { return values.size(); } "
+        "public Object opt(int index) { return index>=0&&index<values.size()?values.get(index):null; } "
+        "public JSONObject optJSONObject(int index) { Object v=opt(index); return v instanceof JSONObject?(JSONObject)v:null; } }")
     subprocess.run(["javac", "-d", str(directory), *(str(p) for p in proto_dir.glob("*.java")),
-                    str(log), str(test)], check=True)
+                    str(log), str(json_dir / "JSONObject.java"), str(json_dir / "JSONArray.java"),
+                    str(test)], check=True)
     subprocess.run(["java", "-cp", str(directory), "HomeShortcutsCheck"], check=True)
+    subprocess.run(["java", "-cp", str(directory), "HomeTopicsParserCheck"], check=True)

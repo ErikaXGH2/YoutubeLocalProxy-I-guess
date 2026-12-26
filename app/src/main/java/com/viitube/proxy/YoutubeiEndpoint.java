@@ -896,12 +896,16 @@ public class YoutubeiEndpoint implements Endpoint {
             YoutubeiResponses.HomeExtras extras = homeTopicExtras(topic, config);
             if (!extras.topics.contains(topic)) throw new IllegalArgumentException("Invalid Home topic");
             String key = "home_topic_" + gl + "_" + topic + "_" + extras.topics.hashCode()
+                    + "_" + extras.topicParams.hashCode()
                     + "_" + YouTubeAuth.accountName().hashCode() + "_v5postdetail_"
                     + extras.showHomeShortcuts + feedCardCacheSuffix();
             byte[] cached = cached(context, key, PROFILE_MAX_AGE_MS);
             if (cached != null) return protobuf(YoutubeiResponses.homeWithInboxBadge(
                     cached, version, YouTubeAuth.signedIn()));
-            List<InnertubeEndpoint.Video> videos = "Recently Uploaded".equals(topic)
+            String chipParams = extras.topicParams.get(topic);
+            List<InnertubeEndpoint.Video> videos = chipParams != null && !chipParams.isEmpty()
+                    ? InnertubeEndpoint.homeTopicFeed(chipParams, 30, config)
+                    : "Recently Uploaded".equals(topic)
                     ? InnertubeEndpoint.recentlyUploaded(30, config)
                     : InnertubeEndpoint.searchPage(topic, 1, 30, config, context).videos;
             HomePosts posts = homePosts(videos, config);
@@ -1502,10 +1506,10 @@ public class YoutubeiEndpoint implements Endpoint {
 
     private static YoutubeiResponses.HomeExtras homeTopicExtras(String selected, Config config) {
         YoutubeiResponses.HomeExtras extras = new YoutubeiResponses.HomeExtras();
-        extras.topics.add("Baking");
-        extras.topics.add("DIY Projects");
-        extras.topics.add("Recently Uploaded");
-        extras.topics.addAll(java.util.Arrays.asList(TRENDING_CATEGORIES));
+        for (InnertubeEndpoint.HomeTopic topic : InnertubeEndpoint.homeTopics(config)) {
+            extras.topics.add(topic.title);
+            if (!topic.params.isEmpty()) extras.topicParams.put(topic.title, topic.params);
+        }
         extras.selectedTopic = selected;
         extras.showHomeShortcuts = config.getBool("home_music_originals", true);
         return extras;

@@ -122,6 +122,94 @@ public class InnertubeEndpoint implements Endpoint {
     private static final int MAX_SHORTS_SECONDS = 60;
     /** Regular videos between two chart music videos in the general popular feed. */
     private static final int MUSIC_VIDEO_EVERY = 4;
+    private static final long HOME_TOPICS_MAX_AGE_MS = 10 * 60 * 1000L;
+    private static final Object HOME_TOPICS_LOCK = new Object();
+    private static String homeTopicsLocale = "";
+    private static long homeTopicsLoadedAt;
+    private static List<HomeTopic> cachedHomeTopics = new ArrayList<HomeTopic>();
+
+    static final class HomeTopic {
+        final String title;
+        final String params;
+
+        HomeTopic(String title, String params) {
+            this.title = title;
+            this.params = params;
+        }
+    }
+
+    /** The Home filter chips from YouTube, cached by language and region. */
+    static List<HomeTopic> homeTopics(Config config) {
+        String locale = hl(config) + "_" + config.getString("gl", "PL");
+        long now = System.currentTimeMillis();
+        synchronized (HOME_TOPICS_LOCK) {
+            if (locale.equals(homeTopicsLocale) && now - homeTopicsLoadedAt < HOME_TOPICS_MAX_AGE_MS) {
+                return new ArrayList<HomeTopic>(cachedHomeTopics);
+            }
+        }
+        try {
+            JSONObject response = post("browse",
+                    context(config).put("browseId", "FEwhat_to_watch"), config);
+            List<HomeTopic> topics = parseHomeTopics(response);
+            if (topics.isEmpty()) throw new IOException("YouTube Home response contained no topic chips");
+            synchronized (HOME_TOPICS_LOCK) {
+                homeTopicsLocale = locale;
+                homeTopicsLoadedAt = System.currentTimeMillis();
+                cachedHomeTopics = topics;
+            }
+            return new ArrayList<HomeTopic>(topics);
+        } catch (IOException error) {
+            android.util.Log.w("InnertubeEndpoint", "Home chips unavailable: " + error);
+        } catch (JSONException error) {
+            android.util.Log.w("InnertubeEndpoint", "Home chips unavailable: " + error);
+        }
+        synchronized (HOME_TOPICS_LOCK) {
+            if (!locale.equals(homeTopicsLocale)) {
+                homeTopicsLocale = locale;
+                cachedHomeTopics = new ArrayList<HomeTopic>();
+            }
+            homeTopicsLoadedAt = System.currentTimeMillis();
+            return new ArrayList<HomeTopic>(cachedHomeTopics);
+        }
+    }
+
+    private static List<HomeTopic> parseHomeTopics(JSONObject response) {
+        List<JSONObject> clouds = new ArrayList<JSONObject>();
+        collectObjects(response, "chipCloudRenderer", clouds, 8);
+        collectObjects(response, "chipCloudViewModel", clouds, 8);
+        List<HomeTopic> topics = new ArrayList<HomeTopic>();
+        java.util.HashSet<String> seen = new java.util.HashSet<String>();
+        for (JSONObject cloud : clouds) {
+            JSONArray chips = cloud.optJSONArray("chips");
+            if (chips == null) continue;
+            for (int i = 0; i < chips.length(); i++) {
+                JSONObject wrapper = chips.optJSONObject(i);
+                if (wrapper == null) continue;
+                JSONObject chip = wrapper.optJSONObject("chipCloudChipRenderer");
+                if (chip == null) chip = wrapper.optJSONObject("chipViewModel");
+                if (chip == null) continue;
+                JSONObject text = chip.optJSONObject("text");
+                String title = runs(text).trim();
+                if (title.isEmpty() && text != null) title = text.optString("content", "").trim();
+                if (title.isEmpty() || "All".equalsIgnoreCase(title) || !seen.add(title)) continue;
+                JSONObject navigation = chip.optJSONObject("navigationEndpoint");
+                JSONObject browse = navigation == null ? null : navigation.optJSONObject("browseEndpoint");
+                String params = browse == null || !"FEwhat_to_watch".equals(browse.optString("browseId", ""))
+                        ? "" : browse.optString("params", "");
+                topics.add(new HomeTopic(title, params));
+            }
+            if (!topics.isEmpty()) break;
+        }
+        return topics;
+    }
+
+    /** The videos selected by a native Home chip's upstream browse parameters. */
+    static List<Video> homeTopicFeed(String params, int limit, Config config) throws Exception {
+        if (params == null || params.isEmpty()) throw new IllegalArgumentException("Missing Home chip params");
+        JSONObject response = post("browse", context(config)
+                .put("browseId", "FEwhat_to_watch").put("params", params), config);
+        return collectVideos(response, limit);
+    }
 
     /**
      * Most popular videos from Innertube. YouTube removed the Trending page (FEtrending now
